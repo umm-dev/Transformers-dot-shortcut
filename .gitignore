@@ -1,0 +1,8 @@
+.agents/
+.codex/
+main_processed.cherri
+minimal.cherri
+probe_*.cherri
+tools/cherri-src/
+tools/go/
+tools/go1.26.5.linux-amd64.tar.gz

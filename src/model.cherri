@@ -1,0 +1,21 @@
+/* Model boundary.
+ *
+ * The target architecture is a real educational micro-GPT:
+ * token embeddings, positional embeddings, causal self-attention, MLP,
+ * residual connections, layer norm, logits, loss, and manual updates.
+ */
+
+const modelFamily = "educational-micro-gpt"
+const tokenEmbeddingKey = "token_embedding"
+const positionEmbeddingKey = "position_embedding"
+const queryWeightKey = "attn_query"
+const keyWeightKey = "attn_key"
+const valueWeightKey = "attn_value"
+const outputProjKey = "attn_output"
+const ffInKey = "ff_in"
+const ffOutKey = "ff_out"
+const lmHeadKey = "lm_head"
+const ln1GainKey = "ln1_gain"
+const ln1BiasKey = "ln1_bias"
+const ln2GainKey = "ln2_gain"
+const ln2BiasKey = "ln2_bias"

@@ -1,0 +1,12 @@
+/* Model-state boundary.
+ *
+ * Transformer state is intended to be stored as flattened row-major tensor
+ * dictionaries so the shortcut can move real numeric parameter arrays around.
+ */
+
+const tensorEncoding = "flattened-tensor-dictionary"
+const shapeKey = "shape"
+const valuesKey = "values"
+const gradKey = "grad"
+const adamMKey = "adam_m"
+const adamVKey = "adam_v"

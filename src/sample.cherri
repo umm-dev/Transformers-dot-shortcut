@@ -1,0 +1,6 @@
+/* Generation mode metadata.
+ *
+ * Generation repeatedly applies deterministic next-character inference.
+ */
+
+const generateModeName = "generate"

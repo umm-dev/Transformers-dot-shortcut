@@ -1,0 +1,34 @@
+/* Project metadata and static defaults for Transformers.shortcut */
+
+#define name Transformers.shortcut
+#define color blue
+#define glyph brain
+#define version 18
+#define inputs text, dictionary
+#define outputs text, file
+#define noinput askfor text
+
+const projectTitle = "Transformers.shortcut"
+const checkpointFileName = "transformers-checkpoint.txt"
+const defaultPromptText = "hello"
+const trainPrompt = "Enter a tiny text corpus to train on."
+const inferPrompt = "Enter a prompt to predict the next character."
+const generatePrompt = "Enter a prompt to continue."
+const inspectPrompt = "Choose a checkpoint file."
+const checkpointHeader = "TRANSFORMERS_SHORTCUT_V1"
+const modelType = "pure_cherri_micro_gpt"
+const platformLabel = "Pure Cherri experimental transformer"
+const minimumCorpusLength = 2
+const maxCorpusLength = 600
+const defaultSampleLength = 64
+const defaultTopK = 3
+const maxSampleLength = 128
+const maxTopK = 3
+const blockSize = 16
+const nLayer = 1
+const nHead = 1
+const nEmbd = 16
+const ffHidden = 64
+const batchSize = 1
+const learningRate = 0.01
+const trainSteps = 200

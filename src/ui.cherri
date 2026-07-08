@@ -1,0 +1,8 @@
+/* Interactive labels */
+
+const trainLabel = "Train"
+const inferLabel = "Infer Next Char"
+const generateLabel = "Generate Text"
+const saveLabel = "Save Checkpoint"
+const loadLabel = "Load Checkpoint"
+const inspectLabel = "Inspect Model"

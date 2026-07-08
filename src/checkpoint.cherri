@@ -1,0 +1,9 @@
+/* Checkpoint mode metadata */
+
+const inspectModeName = "inspect"
+const loadModeName = "load"
+const saveModeName = "save"
+const checkpointConfigKey = "config"
+const checkpointTokenizerKey = "tokenizer"
+const checkpointParametersKey = "parameters"
+const checkpointOptimizerKey = "optimizer"

@@ -1,0 +1,7 @@
+/* Inference mode metadata.
+ *
+ * Inference is intended to run the same transformer forward pass without
+ * training and expose next-token logits/top-k predictions.
+ */
+
+const inferModeName = "infer"

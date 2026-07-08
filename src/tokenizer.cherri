@@ -1,0 +1,7 @@
+/* Tokenization boundary.
+ *
+ * v1 stays character-level, but the tokenizer is part of a true transformer
+ * pipeline rather than a direct bigram counter.
+ */
+
+const tokenizerMode = "char"

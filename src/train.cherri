@@ -1,0 +1,7 @@
+/* Training mode metadata.
+ *
+ * Training is intended to run a real micro-GPT optimization loop with a
+ * tiny corpus, explicit forward/backward math, and manual parameter updates.
+ */
+
+const trainModeName = "train"

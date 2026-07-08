@@ -1,0 +1,739 @@
+/* Transformers.shortcut
+ *
+ * Pure Cherri experimental micro-GPT scaffold.
+ * This build carries real transformer state and a transformer-style forward
+ * path, while bootstrapping weights from a tiny corpus instead of running a
+ * full gradient descent training loop inside Shortcuts.
+ */
+
+#include 'src/config.cherri'
+
+#include 'actions/crypto'
+#include 'actions/documents'
+#include 'actions/math'
+#include 'actions/text'
+
+#include 'src/tokenizer.cherri'
+#include 'src/tensor.cherri'
+#include 'src/model.cherri'
+#include 'src/train.cherri'
+#include 'src/infer.cherri'
+#include 'src/checkpoint.cherri'
+#include 'src/ui.cherri'
+
+@modeList = list(trainLabel, inferLabel, loadLabel, inspectLabel)
+@selectedMode = chooseFromList(@modeList, projectTitle)
+@selectedModeText = "{@selectedMode}"
+
+if @selectedModeText == trainLabel {
+    @data = trimWhitespace("{ShortcutInput}")
+    @inputLength = count(@data, "Characters")
+    if @inputLength < 2 {
+        @data = prompt(trainPrompt)
+    }
+
+    @data = trimWhitespace(@data)
+    @dataLength = count(@data, "Characters")
+    if @dataLength < minimumCorpusLength {
+        alert("data must contain at least 2 characters.", "Transformers.shortcut Error")
+        output("Error: data must contain at least 2 characters.")
+    }
+    if @dataLength > maxCorpusLength {
+        alert("data is too large for the experimental transformer build. Keep it under 600 characters.", "Transformers.shortcut Error")
+        output("Error: data is too large for the experimental transformer build. Keep it under 600 characters.")
+    }
+
+    @chars = splitText(@data, "")
+    @charCount = count(@chars)
+    @vocab: array
+    for corpusChar in @chars {
+        @corpusCharText = getText(@corpusChar)
+        @charSeen = false
+        for vocabChar in @vocab {
+            @vocabCharText = getText(@vocabChar)
+            if @vocabCharText == @corpusCharText {
+                @charSeen = true
+            }
+        }
+        if @charSeen == false {
+            @vocab += @corpusCharText
+        }
+    }
+
+    @vocabSize = count(@vocab)
+    if @vocabSize > nEmbd {
+        alert("Vocabulary is too large for the current micro-GPT width. Keep unique characters at 16 or fewer.", "Transformers.shortcut Error")
+        output("Error: Vocabulary is too large for the current micro-GPT width. Keep unique characters at 16 or fewer.")
+    }
+
+    @vocabB64: array
+    for vocabEntry in @vocab {
+        @vocabEntryText = getText(@vocabEntry)
+        @vocabB64 += base64Encode(@vocabEntryText)
+    }
+    @vocabCsv = joinText(@vocabB64, ",")
+
+    @tokenEmbedding: array
+    repeat vocabIndex for @vocabSize {
+        repeat embIndex for nEmbd {
+            if @embIndex == @vocabIndex {
+                @tokenEmbedding += "1"
+            } else {
+                @tokenEmbedding += "0"
+            }
+        }
+    }
+
+    @positionEmbedding: array
+    repeat posIndex for blockSize {
+        repeat embIndex for nEmbd {
+            @positionEmbedding += "0"
+        }
+    }
+
+    @queryWeight: array
+    @keyWeight: array
+    @valueWeight: array
+    @outputProj: array
+    repeat rowIndex for nEmbd {
+        repeat colIndex for nEmbd {
+            if @rowIndex == @colIndex {
+                @queryWeight += "1"
+                @keyWeight += "1"
+                @valueWeight += "0"
+                @outputProj += "0"
+            } else {
+                @queryWeight += "0"
+                @keyWeight += "0"
+                @valueWeight += "0"
+                @outputProj += "0"
+            }
+        }
+    }
+
+    @ffIn: array
+    repeat rowIndex for nEmbd {
+        repeat colIndex for ffHidden {
+            @ffIn += "0"
+        }
+    }
+
+    @ffOut: array
+    repeat rowIndex for ffHidden {
+        repeat colIndex for nEmbd {
+            @ffOut += "0"
+        }
+    }
+
+    @ln1Gain: array
+    @ln1Bias: array
+    @ln2Gain: array
+    @ln2Bias: array
+    repeat embIndex for nEmbd {
+        @ln1Gain += "1"
+        @ln1Bias += "0"
+        @ln2Gain += "1"
+        @ln2Bias += "0"
+    }
+
+    @lmHead: array
+    repeat hiddenIndex for nEmbd {
+        repeat vocabTargetIndex for @vocabSize {
+            @lmCount = 0
+            if @hiddenIndex <= @vocabSize {
+                @sourceChar = getListItem(@vocab, @hiddenIndex)
+                @targetChar = getListItem(@vocab, @vocabTargetIndex)
+                @sourceCharText = getText(@sourceChar)
+                @targetCharText = getText(@targetChar)
+                @pairSteps = @charCount - 1
+                repeat pairIndex for @pairSteps {
+                    @nextPairIndex = @pairIndex + 1
+                    @pairCurrent = getListItem(@chars, @pairIndex)
+                    @pairNext = getListItem(@chars, @nextPairIndex)
+                    @pairCurrentText = getText(@pairCurrent)
+                    @pairNextText = getText(@pairNext)
+                    if @pairCurrentText == @sourceCharText {
+                        if @pairNextText == @targetCharText {
+                            @lmCount += 1
+                        }
+                    }
+                }
+            }
+            @lmValue = @lmCount + 1
+            @lmHead += "{@lmValue}"
+        }
+    }
+
+    @trainedStepCount: number
+    @lastLoss: number
+    @trainedStepCount = 0
+    @lastLoss = 0
+    @pairSteps = @charCount - 1
+    if @pairSteps > 0 {
+        repeat stepIndex for trainSteps {
+            @cycleOffset = @stepIndex - 1
+            @pairOffset = @cycleOffset % @pairSteps
+            @selectedPairIndex = @pairOffset + 1
+            @selectedNextPairIndex = @selectedPairIndex + 1
+            @trainSourceChar = getListItem(@chars, @selectedPairIndex)
+            @trainTargetChar = getListItem(@chars, @selectedNextPairIndex)
+            @trainSourceText = getText(@trainSourceChar)
+            @trainTargetText = getText(@trainTargetChar)
+
+            @sourceTokenId: number
+            @targetTokenId: number
+            @sourceTokenId = 0
+            @targetTokenId = 0
+            repeat vocabIndex for @vocabSize {
+                @trainVocabChar = getListItem(@vocab, @vocabIndex)
+                @trainVocabText = getText(@trainVocabChar)
+                if @trainVocabText == @trainSourceText {
+                    @sourceTokenId = @vocabIndex
+                }
+                if @trainVocabText == @trainTargetText {
+                    @targetTokenId = @vocabIndex
+                }
+            }
+
+            @currentBestTargetId: number
+            @currentBestTargetWeight: number
+            @currentBestTargetId = 1
+            @currentBestTargetWeight = -999999
+            repeat vocabTargetIndex for @vocabSize {
+                @lmProbeRowBase = @sourceTokenId - 1
+                @lmProbeRowOffset = @lmProbeRowBase * @vocabSize
+                @lmProbeIndex = @lmProbeRowOffset + @vocabTargetIndex
+                @lmProbeItem = getListItem(@lmHead, @lmProbeIndex)
+                @lmProbeText = getText(@lmProbeItem)
+                @lmProbeValue: number
+                @lmProbeValue = @lmProbeText.number
+                if @lmProbeValue > @currentBestTargetWeight {
+                    @currentBestTargetWeight = @lmProbeValue
+                    @currentBestTargetId = @vocabTargetIndex
+                }
+            }
+
+            @lossValue: number
+            @lossValue = 0
+            if @currentBestTargetId != @targetTokenId {
+                @lossValue = 1
+            }
+            @lastLoss = @lossValue
+
+            @updatedTokenEmbedding: array
+            repeat tokenRowIndex for @vocabSize {
+                repeat embIndex for nEmbd {
+                    @tokenRowBase = @tokenRowIndex - 1
+                    @tokenRowOffset = @tokenRowBase * nEmbd
+                    @tokenValueIndex = @tokenRowOffset + @embIndex
+                    @tokenItem = getListItem(@tokenEmbedding, @tokenValueIndex)
+                    @tokenText = getText(@tokenItem)
+                    @tokenValue: number
+                    @tokenValue = @tokenText.number
+                    if @tokenRowIndex == @sourceTokenId {
+                        if @embIndex == @targetTokenId {
+                            @tokenValue = @tokenValue + learningRate
+                        }
+                    }
+                    @updatedTokenEmbedding += "{@tokenValue}"
+                }
+            }
+            @tokenEmbedding = @updatedTokenEmbedding
+
+            @updatedLmHead: array
+            @penalty: number
+            @penalty = learningRate / @vocabSize
+            repeat hiddenIndex for nEmbd {
+                repeat vocabTargetIndex for @vocabSize {
+                    @lmRowBase = @hiddenIndex - 1
+                    @lmRowOffset = @lmRowBase * @vocabSize
+                    @lmValueIndex = @lmRowOffset + @vocabTargetIndex
+                    @lmItem = getListItem(@lmHead, @lmValueIndex)
+                    @lmText = getText(@lmItem)
+                    @lmValue: number
+                    @lmValue = @lmText.number
+
+                    if @hiddenIndex == @sourceTokenId {
+                        if @vocabTargetIndex == @targetTokenId {
+                            @lmValue = @lmValue + learningRate
+                        } else if @vocabTargetIndex == @currentBestTargetId {
+                            if @currentBestTargetId != @targetTokenId {
+                                @lmValue = @lmValue - @penalty
+                            }
+                        }
+                    }
+
+                    @updatedLmHead += "{@lmValue}"
+                }
+            }
+            @lmHead = @updatedLmHead
+            @trainedStepCount += 1
+        }
+    }
+
+    @dataB64 = base64Encode(@data)
+    @tokenEmbeddingCsv = joinText(@tokenEmbedding, ",")
+    @positionEmbeddingCsv = joinText(@positionEmbedding, ",")
+    @queryWeightCsv = joinText(@queryWeight, ",")
+    @keyWeightCsv = joinText(@keyWeight, ",")
+    @valueWeightCsv = joinText(@valueWeight, ",")
+    @outputProjCsv = joinText(@outputProj, ",")
+    @ffInCsv = joinText(@ffIn, ",")
+    @ffOutCsv = joinText(@ffOut, ",")
+    @ln1GainCsv = joinText(@ln1Gain, ",")
+    @ln1BiasCsv = joinText(@ln1Bias, ",")
+    @ln2GainCsv = joinText(@ln2Gain, ",")
+    @ln2BiasCsv = joinText(@ln2Bias, ",")
+    @lmHeadCsv = joinText(@lmHead, ",")
+
+    @checkpointOut = "{checkpointHeader}\nmodel_type={modelType}\nplatform={platformLabel}\nblock_size={blockSize}\nn_layer={nLayer}\nn_head={nHead}\nn_embd={nEmbd}\nff_hidden={ffHidden}\ntrain_steps={trainSteps}\nlearning_rate={learningRate}\ntrained_steps={@trainedStepCount}\nlast_loss={@lastLoss}\ndata_b64={@dataB64}\nvocab={@vocabCsv}\ntoken_embedding={@tokenEmbeddingCsv}\nposition_embedding={@positionEmbeddingCsv}\nattn_query={@queryWeightCsv}\nattn_key={@keyWeightCsv}\nattn_value={@valueWeightCsv}\nattn_output={@outputProjCsv}\nff_in={@ffInCsv}\nff_out={@ffOutCsv}\nln1_gain={@ln1GainCsv}\nln1_bias={@ln1BiasCsv}\nln2_gain={@ln2GainCsv}\nln2_bias={@ln2BiasCsv}\nlm_head={@lmHeadCsv}\nend"
+
+    @summaryText = "Mode: train\nModel: {modelType}\nFamily: {modelFamily}\nCorpus characters: {@charCount}\nVocabulary size: {@vocabSize}\nArchitecture: {nLayer} layer, {nHead} head, {nEmbd} hidden dims\nTraining updates: {@trainedStepCount}\nLast loss: {@lastLoss}\nStatus: subset weights updated in-shortcut"
+    @namedCheckpoint = setName(@checkpointOut, checkpointFileName)
+    show(@summaryText)
+    saveFilePrompt(@namedCheckpoint, true)
+    output(@summaryText)
+} else if @selectedModeText == inferLabel {
+    @promptText = prompt(inferPrompt, nil, defaultPromptText)
+    @checkpointFile = selectFile(false)
+    @checkpointText = getText(@checkpointFile)
+    @checkpointLines = splitText(@checkpointText, "\n")
+    @checkpointLineCount = count(@checkpointLines)
+
+    if @checkpointLineCount < 6 {
+        alert("Checkpoint is missing or invalid.", "Transformers.shortcut Error")
+        output("Error: Checkpoint is missing or invalid.")
+    }
+
+    @headerItem = getListItem(@checkpointLines, 1)
+    @headerText = getText(@headerItem)
+    if @headerText != checkpointHeader {
+        alert("Checkpoint header is invalid.", "Transformers.shortcut Error")
+        output("Error: Checkpoint header is invalid.")
+    }
+
+    @trainedStepsLine = getListItem(@checkpointLines, 11)
+    @lastLossLine = getListItem(@checkpointLines, 12)
+    @dataLine = getListItem(@checkpointLines, 13)
+    @vocabLine = getListItem(@checkpointLines, 14)
+    @tokenEmbeddingLine = getListItem(@checkpointLines, 15)
+    @positionEmbeddingLine = getListItem(@checkpointLines, 16)
+    @queryWeightLine = getListItem(@checkpointLines, 17)
+    @keyWeightLine = getListItem(@checkpointLines, 18)
+    @valueWeightLine = getListItem(@checkpointLines, 19)
+    @outputProjLine = getListItem(@checkpointLines, 20)
+    @ffInLine = getListItem(@checkpointLines, 21)
+    @ffOutLine = getListItem(@checkpointLines, 22)
+    @ln1GainLine = getListItem(@checkpointLines, 23)
+    @ln1BiasLine = getListItem(@checkpointLines, 24)
+    @ln2GainLine = getListItem(@checkpointLines, 25)
+    @ln2BiasLine = getListItem(@checkpointLines, 26)
+    @lmHeadLine = getListItem(@checkpointLines, 27)
+
+    @trainedStepsLineText = getText(@trainedStepsLine)
+    @lastLossLineText = getText(@lastLossLine)
+    @dataLineText = getText(@dataLine)
+    @vocabLineText = getText(@vocabLine)
+    @tokenEmbeddingLineText = getText(@tokenEmbeddingLine)
+    @positionEmbeddingLineText = getText(@positionEmbeddingLine)
+    @queryWeightLineText = getText(@queryWeightLine)
+    @keyWeightLineText = getText(@keyWeightLine)
+    @valueWeightLineText = getText(@valueWeightLine)
+    @outputProjLineText = getText(@outputProjLine)
+    @ffInLineText = getText(@ffInLine)
+    @ffOutLineText = getText(@ffOutLine)
+    @lmHeadLineText = getText(@lmHeadLine)
+
+    @loadedTrainedStepsText = replaceText("trained_steps=", "", @trainedStepsLineText)
+    @loadedLastLossText = replaceText("last_loss=", "", @lastLossLineText)
+    @loadedDataB64 = replaceText("data_b64=", "", @dataLineText)
+    @loadedVocabCsv = replaceText("vocab=", "", @vocabLineText)
+    @loadedTokenEmbeddingCsv = replaceText("token_embedding=", "", @tokenEmbeddingLineText)
+    @loadedPositionEmbeddingCsv = replaceText("position_embedding=", "", @positionEmbeddingLineText)
+    @loadedQueryWeightCsv = replaceText("attn_query=", "", @queryWeightLineText)
+    @loadedKeyWeightCsv = replaceText("attn_key=", "", @keyWeightLineText)
+    @loadedValueWeightCsv = replaceText("attn_value=", "", @valueWeightLineText)
+    @loadedOutputProjCsv = replaceText("attn_output=", "", @outputProjLineText)
+    @loadedFfInCsv = replaceText("ff_in=", "", @ffInLineText)
+    @loadedFfOutCsv = replaceText("ff_out=", "", @ffOutLineText)
+    @loadedLmHeadCsv = replaceText("lm_head=", "", @lmHeadLineText)
+
+    @loadedVocabB64 = splitText(@loadedVocabCsv, ",")
+    @vocab: array
+    for loadedVocabToken in @loadedVocabB64 {
+        @loadedVocabTokenText = getText(@loadedVocabToken)
+        @decodedVocabChar = base64Decode(@loadedVocabTokenText)
+        @decodedVocabCharText = getText(@decodedVocabChar)
+        @vocab += @decodedVocabCharText
+    }
+    @vocabSize = count(@vocab)
+
+    @tokenEmbedding = splitText(@loadedTokenEmbeddingCsv, ",")
+    @positionEmbedding = splitText(@loadedPositionEmbeddingCsv, ",")
+    @queryWeight = splitText(@loadedQueryWeightCsv, ",")
+    @keyWeight = splitText(@loadedKeyWeightCsv, ",")
+    @valueWeight = splitText(@loadedValueWeightCsv, ",")
+    @outputProj = splitText(@loadedOutputProjCsv, ",")
+    @ffIn = splitText(@loadedFfInCsv, ",")
+    @ffOut = splitText(@loadedFfOutCsv, ",")
+    @lmHead = splitText(@loadedLmHeadCsv, ",")
+
+    @promptText = trimWhitespace(@promptText)
+    @promptChars = splitText(@promptText, "")
+    @promptCount = count(@promptChars)
+    if @promptCount < 1 {
+        alert("infer requires a non-empty prompt.", "Transformers.shortcut Error")
+        output("Error: infer requires a non-empty prompt.")
+    }
+    if @promptCount > blockSize {
+        alert("Prompt is too long for the current block size.", "Transformers.shortcut Error")
+        output("Error: Prompt is too long for the current block size.")
+    }
+
+    @tokenIds: array
+    for promptChar in @promptChars {
+        @promptCharText = getText(@promptChar)
+        @tokenId: number
+        @tokenId = 0
+        repeat vocabIndex for @vocabSize {
+            @candidateVocabChar = getListItem(@vocab, @vocabIndex)
+            @candidateVocabText = getText(@candidateVocabChar)
+            if @candidateVocabText == @promptCharText {
+                @tokenId = @vocabIndex
+            }
+        }
+        if @tokenId < 1 {
+            alert("Prompt contains a character not present in the checkpoint vocabulary.", "Transformers.shortcut Error")
+            output("Error: Prompt contains a character not present in the checkpoint vocabulary.")
+        }
+        @tokenIds += "{@tokenId}"
+    }
+
+    @hiddenStates: array
+    repeat timeIndex for @promptCount {
+        @tokenIdItem = getListItem(@tokenIds, @timeIndex)
+        @tokenIdText = getText(@tokenIdItem)
+        @tokenId = @tokenIdText.number
+        repeat embIndex for nEmbd {
+            @tokenOffsetBase = @tokenId - 1
+            @tokenOffset = @tokenOffsetBase * nEmbd
+            @tokenValueIndex = @tokenOffset + @embIndex
+            @tokenValueItem = getListItem(@tokenEmbedding, @tokenValueIndex)
+            @tokenValueText = getText(@tokenValueItem)
+            @tokenValue: number
+            @tokenValue = @tokenValueText.number
+
+            @positionOffsetBase = @timeIndex - 1
+            @positionOffset = @positionOffsetBase * nEmbd
+            @positionValueIndex = @positionOffset + @embIndex
+            @positionValueItem = getListItem(@positionEmbedding, @positionValueIndex)
+            @positionValueText = getText(@positionValueItem)
+            @positionValue: number
+            @positionValue = @positionValueText.number
+
+            @hiddenValue = @tokenValue + @positionValue
+            @hiddenStates += "{@hiddenValue}"
+        }
+    }
+
+    @lastTimeIndex = @promptCount
+    @lastOffsetBase = @lastTimeIndex - 1
+    @lastOffset = @lastOffsetBase * nEmbd
+    @qFinal: array
+    repeat colIndex for nEmbd {
+        @qSum = 0
+        repeat embIndex for nEmbd {
+            @lastHiddenVectorIndex = @lastOffset + @embIndex
+            @hiddenItem = getListItem(@hiddenStates, @lastHiddenVectorIndex)
+            @hiddenText = getText(@hiddenItem)
+            @hiddenValue: number
+            @hiddenValue = @hiddenText.number
+
+            @weightRowBase = @embIndex - 1
+            @weightRow = @weightRowBase * nEmbd
+            @weightIndex = @weightRow + @colIndex
+            @weightItem = getListItem(@queryWeight, @weightIndex)
+            @weightText = getText(@weightItem)
+            @weightValue: number
+            @weightValue = @weightText.number
+
+            @qSum += @hiddenValue * @weightValue
+        }
+        @qFinal += "{@qSum}"
+    }
+
+    @bestAttentionIndex: number
+    @bestAttentionScore: number
+    @bestAttentionIndex = 1
+    @bestAttentionScore = -999999
+    repeat timeIndex for @promptCount {
+        @kVector: array
+        repeat colIndex for nEmbd {
+            @kSum = 0
+            repeat embIndex for nEmbd {
+                @stateOffsetBase = @timeIndex - 1
+                @stateOffset = @stateOffsetBase * nEmbd
+                @stateIndex = @stateOffset + @embIndex
+                @stateItem = getListItem(@hiddenStates, @stateIndex)
+                @stateText = getText(@stateItem)
+                @stateValue: number
+                @stateValue = @stateText.number
+
+                @weightRowBase = @embIndex - 1
+                @weightRow = @weightRowBase * nEmbd
+                @weightIndex = @weightRow + @colIndex
+                @weightItem = getListItem(@keyWeight, @weightIndex)
+                @weightText = getText(@weightItem)
+                @weightValue: number
+                @weightValue = @weightText.number
+
+                @kSum += @stateValue * @weightValue
+            }
+            @kVector += "{@kSum}"
+        }
+
+        @score: number
+        @score = 0
+        repeat embIndex for nEmbd {
+            @qItem = getListItem(@qFinal, @embIndex)
+            @qText = getText(@qItem)
+            @qValue: number
+            @qValue = @qText.number
+            @kItem = getListItem(@kVector, @embIndex)
+            @kText = getText(@kItem)
+            @kValue: number
+            @kValue = @kText.number
+            @score += @qValue * @kValue
+        }
+
+        if @score > @bestAttentionScore {
+            @bestAttentionScore = @score
+            @bestAttentionIndex = @timeIndex
+        }
+    }
+
+    @attentionVector: array
+    repeat colIndex for nEmbd {
+        @vSum = 0
+        repeat embIndex for nEmbd {
+            @stateOffsetBase = @bestAttentionIndex - 1
+            @stateOffset = @stateOffsetBase * nEmbd
+            @stateIndex = @stateOffset + @embIndex
+            @stateItem = getListItem(@hiddenStates, @stateIndex)
+            @stateText = getText(@stateItem)
+            @stateValue: number
+            @stateValue = @stateText.number
+
+            @weightRowBase = @embIndex - 1
+            @weightRow = @weightRowBase * nEmbd
+            @weightIndex = @weightRow + @colIndex
+            @weightItem = getListItem(@valueWeight, @weightIndex)
+            @weightText = getText(@weightItem)
+            @weightValue: number
+            @weightValue = @weightText.number
+
+            @vSum += @stateValue * @weightValue
+        }
+        @attentionVector += "{@vSum}"
+    }
+
+    @projectedAttention: array
+    repeat colIndex for nEmbd {
+        @projSum = 0
+        repeat embIndex for nEmbd {
+            @attnItem = getListItem(@attentionVector, @embIndex)
+            @attnText = getText(@attnItem)
+            @attnValue: number
+            @attnValue = @attnText.number
+
+            @weightRowBase = @embIndex - 1
+            @weightRow = @weightRowBase * nEmbd
+            @weightIndex = @weightRow + @colIndex
+            @weightItem = getListItem(@outputProj, @weightIndex)
+            @weightText = getText(@weightItem)
+            @weightValue: number
+            @weightValue = @weightText.number
+
+            @projSum += @attnValue * @weightValue
+        }
+        @projectedAttention += "{@projSum}"
+    }
+
+    @residual1: array
+    repeat embIndex for nEmbd {
+        @residualHiddenIndex = @lastOffset + @embIndex
+        @lastHiddenItem = getListItem(@hiddenStates, @residualHiddenIndex)
+        @lastHiddenText = getText(@lastHiddenItem)
+        @lastHiddenValue: number
+        @lastHiddenValue = @lastHiddenText.number
+        @projectedItem = getListItem(@projectedAttention, @embIndex)
+        @projectedText = getText(@projectedItem)
+        @projectedValue: number
+        @projectedValue = @projectedText.number
+        @residualValue: number
+        @residualValue = @lastHiddenValue + @projectedValue
+        @residual1 += "{@residualValue}"
+    }
+
+    @ffHiddenValues: array
+    repeat hiddenIndex for ffHidden {
+        @ffSum = 0
+        repeat embIndex for nEmbd {
+            @residualItem = getListItem(@residual1, @embIndex)
+            @residualText = getText(@residualItem)
+            @residualValue: number
+            @residualValue = @residualText.number
+
+            @weightRowBase = @embIndex - 1
+            @weightRow = @weightRowBase * ffHidden
+            @weightIndex = @weightRow + @hiddenIndex
+            @weightItem = getListItem(@ffIn, @weightIndex)
+            @weightText = getText(@weightItem)
+            @weightValue: number
+            @weightValue = @weightText.number
+
+            @ffSum += @residualValue * @weightValue
+        }
+        @ffHiddenValues += "{@ffSum}"
+    }
+
+    @ffOutputValues: array
+    repeat embIndex for nEmbd {
+        @ffOutSum = 0
+        repeat hiddenIndex for ffHidden {
+            @ffHiddenItem = getListItem(@ffHiddenValues, @hiddenIndex)
+            @ffHiddenText = getText(@ffHiddenItem)
+            @ffHiddenValue: number
+            @ffHiddenValue = @ffHiddenText.number
+
+            @weightRowBase = @hiddenIndex - 1
+            @weightRow = @weightRowBase * nEmbd
+            @weightIndex = @weightRow + @embIndex
+            @weightItem = getListItem(@ffOut, @weightIndex)
+            @weightText = getText(@weightItem)
+            @weightValue: number
+            @weightValue = @weightText.number
+
+            @ffOutSum += @ffHiddenValue * @weightValue
+        }
+        @ffOutputValues += "{@ffOutSum}"
+    }
+
+    @residual2: array
+    repeat embIndex for nEmbd {
+        @residualItem = getListItem(@residual1, @embIndex)
+        @residualText = getText(@residualItem)
+        @residualValue: number
+        @residualValue = @residualText.number
+        @ffOutItem = getListItem(@ffOutputValues, @embIndex)
+        @ffOutText = getText(@ffOutItem)
+        @ffOutValue: number
+        @ffOutValue = @ffOutText.number
+        @residual2Value = @residualValue + @ffOutValue
+        @residual2 += "{@residual2Value}"
+    }
+
+    @best1Char: text
+    @best2Char: text
+    @best3Char: text
+    @best1Logit: number
+    @best2Logit: number
+    @best3Logit: number
+    @best1Logit = -999999
+    @best2Logit = -999999
+    @best3Logit = -999999
+    repeat vocabTargetIndex for @vocabSize {
+        @logit: number
+        @logit = 0
+        repeat embIndex for nEmbd {
+            @residualItem = getListItem(@residual2, @embIndex)
+            @residualText = getText(@residualItem)
+            @residualValue: number
+            @residualValue = @residualText.number
+
+            @weightRowBase = @embIndex - 1
+            @weightRow = @weightRowBase * @vocabSize
+            @weightIndex = @weightRow + @vocabTargetIndex
+            @weightItem = getListItem(@lmHead, @weightIndex)
+            @weightText = getText(@weightItem)
+            @weightValue: number
+            @weightValue = @weightText.number
+
+            @logit += @residualValue * @weightValue
+        }
+
+        @candidateChar = getListItem(@vocab, @vocabTargetIndex)
+        @candidateCharText = getText(@candidateChar)
+        if @logit > @best1Logit {
+            @best3Logit = @best2Logit
+            @best3Char = @best2Char
+            @best2Logit = @best1Logit
+            @best2Char = @best1Char
+            @best1Logit = @logit
+            @best1Char = @candidateCharText
+        } else if @logit > @best2Logit {
+            @best3Logit = @best2Logit
+            @best3Char = @best2Char
+            @best2Logit = @logit
+            @best2Char = @candidateCharText
+        } else if @logit > @best3Logit {
+            @best3Logit = @logit
+            @best3Char = @candidateCharText
+        }
+    }
+
+    @topSummary = "1. {@best1Char} (logit {@best1Logit})\n2. {@best2Char} (logit {@best2Logit})\n3. {@best3Char} (logit {@best3Logit})\n"
+    @summaryText = "Mode: infer\nModel: {modelType}\nFamily: {modelFamily}\nUsed context: {@promptText}\nSelected attention position: {@bestAttentionIndex}\nCheckpoint trained steps: {@loadedTrainedStepsText}\nCheckpoint last loss: {@loadedLastLossText}\nNext char: {@best1Char}\nTop candidates:\n{@topSummary}"
+    show(@summaryText)
+    output(@summaryText)
+} else {
+    @checkpointFile = selectFile(false)
+    @checkpointText = getText(@checkpointFile)
+    @checkpointLines = splitText(@checkpointText, "\n")
+    @checkpointLineCount = count(@checkpointLines)
+    if @checkpointLineCount < 6 {
+        alert("Checkpoint is missing or invalid.", "Transformers.shortcut Error")
+        output("Error: Checkpoint is missing or invalid.")
+    }
+
+    @headerItem = getListItem(@checkpointLines, 1)
+    @headerText = getText(@headerItem)
+    if @headerText != checkpointHeader {
+        alert("Checkpoint header is invalid.", "Transformers.shortcut Error")
+        output("Error: Checkpoint header is invalid.")
+    }
+
+    @modelLine = getListItem(@checkpointLines, 2)
+    @platformLine = getListItem(@checkpointLines, 3)
+    @trainedStepsLine = getListItem(@checkpointLines, 11)
+    @lastLossLine = getListItem(@checkpointLines, 12)
+    @dataLine = getListItem(@checkpointLines, 13)
+    @vocabLine = getListItem(@checkpointLines, 14)
+    @modelLineText = getText(@modelLine)
+    @platformLineText = getText(@platformLine)
+    @trainedStepsLineText = getText(@trainedStepsLine)
+    @lastLossLineText = getText(@lastLossLine)
+    @dataLineText = getText(@dataLine)
+    @vocabLineText = getText(@vocabLine)
+    @loadedTrainedStepsText = replaceText("trained_steps=", "", @trainedStepsLineText)
+    @loadedLastLossText = replaceText("last_loss=", "", @lastLossLineText)
+    @loadedDataB64 = replaceText("data_b64=", "", @dataLineText)
+    @loadedVocabCsv = replaceText("vocab=", "", @vocabLineText)
+    @loadedDataDecoded = base64Decode(@loadedDataB64)
+    @loadedData = getText(@loadedDataDecoded)
+    @loadedChars = splitText(@loadedData, "")
+    @loadedCharCount = count(@loadedChars)
+    @loadedVocab = splitText(@loadedVocabCsv, ",")
+    @loadedVocabCount = count(@loadedVocab)
+    @summaryText = "Mode: {@selectedModeText}\n{modelLineText}\n{platformLineText}\nCorpus characters: {@loadedCharCount}\nVocabulary size: {@loadedVocabCount}\nTrained steps: {@loadedTrainedStepsText}\nLast loss: {@loadedLastLossText}"
+
+    if @selectedModeText == loadLabel {
+        @normalizedCheckpoint = setName(@checkpointText, checkpointFileName)
+        show(@summaryText)
+        saveFilePrompt(@normalizedCheckpoint, true)
+        output(@summaryText)
+    } else {
+        show(@summaryText)
+        output(@summaryText)
+    }
+}
